@@ -712,7 +712,12 @@
   async function liveIngest(entries){
     only('processing');
     var pt=$('procTxt'); if(pt) pt.textContent='Saving to your storage…';
-    var n=entries.length, saved=[];
+    var n=entries.length, saved=0, batch=[];
+    async function commit(){
+      if(!batch.length) return;
+      var chunk=batch.splice(0,batch.length);
+      try{ await fetch('/api/index/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:chunk})}); }catch(ee){}
+    }
     for(var i=0;i<entries.length;i++){
       var e=entries[i];
       $('procSub').textContent=(i+1)+' of '+n+' \u00b7 '+e.name.split('/').pop();
@@ -726,14 +731,13 @@
         var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO);
         var r=await fetch('/api/upload'+qs,{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:f});
         var j=await r.json();
-        if(r.ok && j.item){ saved.push(j.item); }
+        if(r.ok && j.item){ batch.push(j.item); saved++; }
       }catch(err){}
+      // File into the rooms as we go (every 25), so an interrupted upload keeps everything already saved.
+      if(batch.length>=25){ $('procSub').textContent='Filing '+saved+' of '+n+' into your rooms\u2026'; await commit(); }
     }
-    $('procSub').textContent='Filing '+saved.length+' into your rooms…';
-    for(var k=0;k<saved.length;k+=400){
-      try{ await fetch('/api/index/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:saved.slice(k,k+400)})}); }catch(ee){}
-    }
-    await liveCloud(saved.length);
+    await commit();
+    await liveCloud(saved);
   }
   // (the flat per-type room view was replaced by liveYears + liveYear above)
   // in-app history so Back steps house <- room <- item instead of leaving to sign-in
