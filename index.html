@@ -309,6 +309,7 @@
     <div class="meta"><div class="fn" id="modalFn"></div><div class="sub" id="modalSub"></div></div>
     <div class="acts">
       <button class="btn" id="dlBtn">Bring it back</button>
+      <button class="btn" id="delOrig" style="display:none">Remove original</button>
       <button class="btn ghost" id="closeModal2">Close</button>
     </div>
   </div>
@@ -501,7 +502,7 @@
     }
     $("modal").classList.add("open");
   }
-  function closeModal(){ $("modal").classList.remove("open"); if(curUrl){URL.revokeObjectURL(curUrl);curUrl=null;} }
+  function closeModal(){ $("modal").classList.remove("open"); if(curUrl){URL.revokeObjectURL(curUrl);curUrl=null;} var d=$("delOrig"); if(d){ d.style.display="none"; d.disabled=false; } }
   function download(){
     if(!curFile){ return; }
     var a=document.createElement("a"); a.href=URL.createObjectURL(curFile); a.download=curName;
@@ -729,8 +730,9 @@
         var dateISO='';
         if(e.date){ dateISO=(e.date instanceof Date)?e.date.toISOString():String(e.date); }
         else if(isImg){ try{ var meta=await exifr.parse(f,["DateTimeOriginal","CreateDate"]).catch(function(){return null;}); if(meta){ var d=meta.DateTimeOriginal||meta.CreateDate; if(d) dateISO=new Date(d).toISOString(); } }catch(_){} }
+        var _gps=null; if(isImg){ try{ _gps=await exifr.gps(f).catch(function(){return null;}); }catch(_g){} }
         var _sid=_stableId(e.name.split('/').pop()+'|'+(e.size||0)+'|'+dateISO);
-        var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO)+'&id='+encodeURIComponent(_sid);
+        var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO)+'&id='+encodeURIComponent(_sid)+((_gps&&_gps.latitude!=null&&_gps.longitude!=null)?('&lat='+_gps.latitude+'&lng='+_gps.longitude):'');
         var r=await fetch('/api/upload'+qs,{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:f});
         var j=await r.json();
         if(r.ok && j.item){ batch.push(j.item); saved++; }
@@ -757,6 +759,29 @@
       return null;
     }
     return walk(payload);
+  }
+  function _isDeletable(it){
+    if(!it) return false;
+    if(it.room==='email') return true;
+    if(it.room==='files'){ var id=String(it.id); return id.indexOf('_att_')<0 && id.indexOf('up_')!==0 && id.indexOf('tk_')!==0; }
+    return false;
+  }
+  function _setRemoveBtn(it){
+    var b=$('delOrig'); if(!b) return;
+    if(it.archived || !_isDeletable(it)){ b.style.display='none'; return; }
+    b.style.display=''; b.disabled=false; b.textContent='Remove original'; b.style.background='#b23b3b'; b.style.color='#fff';
+    b.onclick=function(){
+      var where=it.room==='email'?'Gmail':'Google Drive';
+      if(!confirm('Edsel has a backup of this. Move the original in '+where+' to Trash?\n\nIt stays recoverable in Trash for 30 days. This does NOT permanently delete it or free the space yet.')) return;
+      b.disabled=true; b.textContent='Removing\u2026';
+      fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})})
+        .then(function(r){ return r.json().then(function(j){ return {ok:r.ok,j:j}; }); })
+        .then(function(x){
+          if(x.ok && x.j && x.j.ok){ it.archived=true; b.textContent='Moved to Trash'; b.style.background='#5a6b5e'; b.disabled=true; b.onclick=null; }
+          else { b.disabled=false; b.textContent='Remove original'; alert((x.j&&x.j.error)||'Could not remove it.'); }
+        })
+        .catch(function(){ b.disabled=false; b.textContent='Remove original'; alert('Could not reach Edsel.'); });
+    };
   }
   async function liveOpen(it){
     if(it.room==='email'){
@@ -795,9 +820,18 @@
       $('modalFn').textContent=it.title||'(no subject)';
       $('modalSub').textContent=(it.from||'')+(it.date?(' \u00b7 '+it.date):'');
       var db=$('dlBtn'); if(db) db.style.display='none';
+      _setRemoveBtn(it);
       $('modal').classList.add('open');
     } else {
-      window.open('/api/item?id='+encodeURIComponent(it.id),'_blank');
+      var pv=$('modalPv'); pv.style.background='#0f0f0f'; pv.style.display='flex'; pv.style.maxHeight='62vh'; pv.innerHTML='';
+      var isImg=(it.mimeType||'').indexOf('image/')===0 || /\.(jpe?g|png|gif|heic|heif|webp|bmp|tiff?)$/i.test(it.title||'');
+      if(isImg){ var im2=document.createElement('img'); im2.style.cssText='max-width:100%;max-height:62vh;display:block;margin:auto'; im2.src='/api/item?id='+encodeURIComponent(it.id); pv.appendChild(im2); }
+      else { pv.innerHTML='<div style="color:#f7f2e6;text-align:center;padding:44px"><div style="font:600 26px Poppins,sans-serif">'+escapeHtml((((it.title||'file').split('.').pop())||'file').toUpperCase())+'</div><div style="opacity:.75;margin-top:8px;word-break:break-word">'+escapeHtml(it.title||'')+'</div></div>'; }
+      $('modalFn').textContent=it.title||'(file)';
+      $('modalSub').textContent=(it.date?_shortDate(it.date):'')+(it.size?(' \u00b7 '+humanSize(it.size)):'');
+      var db2=$('dlBtn'); if(db2){ db2.style.display=''; db2.textContent='Open'; db2.onclick=function(){ window.open('/api/item?id='+encodeURIComponent(it.id),'_blank'); }; }
+      _setRemoveBtn(it);
+      $('modal').classList.add('open');
     }
   }
   $("connectStart").onclick=function(){ renderProviders(); only("connect"); };

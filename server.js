@@ -21,7 +21,7 @@ const express = require('express');
 const cookieSession = require('cookie-session');
 const path = require('path');
 const { google } = require('googleapis');
-const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');
 const crypto = require('crypto');
 
 const app = express();
@@ -33,10 +33,13 @@ const CLIENT_ID = process.env.EDSEL_GOOGLE_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.EDSEL_GOOGLE_CLIENT_SECRET || '';
 const REDIRECT = BASE_URL + '/auth/google/callback';
 
+// gmail.modify + full drive let Edsel move an ALREADY-BACKED-UP original to
+// Trash (recoverable for 30 days). Permanent deletion / emptying the trash is a
+// separate, deliberate step and is intentionally NOT built here yet.
 const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
-  'https://www.googleapis.com/auth/gmail.readonly',
-  'https://www.googleapis.com/auth/drive.readonly'
+  'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/drive'
 ];
 
 app.use(cookieSession({
@@ -77,6 +80,11 @@ async function getBytes(key) {
 async function getJson(key, fallback) {
   try { return JSON.parse((await getBytes(key)).toString('utf8')); }
   catch (e) { return fallback; }
+}
+// Confirms a backup object really exists before we ever touch the account.
+async function headExists(key) {
+  try { await s3().send(new HeadObjectCommand({ Bucket: B2_BUCKET, Key: key })); return true; }
+  catch (e) { return false; }
 }
 
 /* ---------------- shared helpers: time, type rooms ---------------- */
@@ -422,9 +430,49 @@ app.get('/api/item', async (req, res) => {
   }
 });
 
-// Clearing from the account is intentionally OFF (read-only scopes).
+// Move an ALREADY-BACKED-UP original to Trash (recoverable for 30 days).
+// Only emails and Drive files — never attachments or device uploads, which have
+// no Google original. Verifies the backup exists FIRST, and never permanently
+// deletes or empties the trash (that stays a separate, deliberate step).
+app.post('/api/delete', async (req, res) => {
+  const email = req.session && req.session.email;
+  if (!email) return res.status(401).json({ error: 'Not connected.' });
+  if (!storageReady()) return res.status(503).json({ error: 'Storage is not set up yet.' });
+  const id = req.body && req.body.id;
+  if (!id) return res.status(400).json({ error: 'no id' });
+  try {
+    const index = await getJson(indexKey(email), { items: [] });
+    const it = index.items.find(i => i.id === id);
+    if (!it) return res.status(404).json({ error: 'not found' });
+    const sid = String(it.id);
+    const isDriveFile = (it.room === 'files' && sid.indexOf('_att_') < 0 && sid.indexOf('up_') !== 0 && sid.indexOf('tk_') !== 0);
+    if (it.room !== 'email' && !isDriveFile) {
+      return res.status(400).json({ error: 'Only emails and Drive files can be removed from the account. This item has no Google original to delete.' });
+    }
+    // Never touch the account unless the backup is confirmed present.
+    if (!(await headExists(it.key))) return res.status(409).json({ error: 'Backup not verified — nothing was deleted.' });
+    const auth = await clientForEmail(email);
+    if (it.room === 'email') {
+      await google.gmail({ version: 'v1', auth }).users.messages.trash({ userId: 'me', id: it.id });
+    } else {
+      await google.drive({ version: 'v3', auth }).files.update({ fileId: it.id, requestBody: { trashed: true } });
+    }
+    it.archived = true; it.archivedAt = new Date().toISOString();
+    await putJson(indexKey(email), index);
+    res.json({ ok: true, archived: true });
+  } catch (e) {
+    const msg = (e && (e.message || '')) || '';
+    if (/insufficient|permission|scope|forbidden|403/i.test(msg)) {
+      return res.status(403).json({ error: 'Edsel needs delete permission. Sign in with Google again to grant it, then try once more.' });
+    }
+    res.status(500).json({ error: msg || 'delete failed' });
+  }
+});
+
+// Permanent deletion / emptying the trash is intentionally OFF until the full
+// backup is proven and the user turns it on deliberately.
 app.all('/api/clear', (req, res) => {
-  res.status(403).json({ error: 'Clearing is turned off. Edsel is read-only right now and cannot delete anything from your account.' });
+  res.status(403).json({ error: 'Permanent deletion is turned off. Edsel can move an original to Trash (recoverable), but never empties it or deletes for good yet.' });
 });
 
 app.get('/api/storagecheck', async (req, res) => {
@@ -453,6 +501,8 @@ app.post('/api/upload', express.raw({ type: '*/*', limit: '80mb' }), async (req,
     const name = (req.query.name || 'file').toString();
     const room = (req.query.room === 'files') ? 'files' : 'photos';
     const date = (req.query.date || '').toString();
+    const lat = req.query.lat ? Number(req.query.lat) : null;
+    const lng = req.query.lng ? Number(req.query.lng) : null;
     const ctype = req.headers['content-type'] || 'application/octet-stream';
     const buf = req.body;
     if (!buf || !buf.length) return res.status(400).json({ error: 'empty file' });
@@ -462,7 +512,9 @@ app.post('/api/upload', express.raw({ type: '*/*', limit: '80mb' }), async (req,
     const safe = name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
     const key = '_edsel/data/' + encodeURIComponent(email) + '/' + room + '/' + id + '_' + safe;
     await putBytes(key, buf, ctype);
-    res.json({ ok: true, item: { id, room, key, title: name, mimeType: ctype, size: buf.length, date, ts: Date.parse(date) || 0 } });
+    const item = { id, room, key, title: name, mimeType: ctype, size: buf.length, date, ts: Date.parse(date) || 0 };
+    if (lat != null && !isNaN(lat) && lng != null && !isNaN(lng)) { item.lat = lat; item.lng = lng; }
+    res.json({ ok: true, item });
   } catch (e) {
     res.status(500).json({ error: e.message || 'upload failed' });
   }
