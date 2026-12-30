@@ -278,7 +278,7 @@
   <!-- SEARCH -->
   <div id="searchBar" class="search hidden">
     <span class="ic">⌕</span>
-    <input id="searchInput" type="search" placeholder="Search by name, month or year — “2021”, “survey”, “receipt”">
+    <input id="searchInput" type="search" placeholder="Search by word, year or who it's from — “survey”, “deed”, “2021”">
   </div>
   <div id="countLine" class="count hidden"></div>
 
@@ -549,60 +549,149 @@
 
   // ---------- LIVE (real backend: Google + storage) ----------
   window.LIVE = { on:false, email:null };
+  var _pullWhat={ emails:true, files:true, photos:false };
+  var _moreToPull=false;
+  var BUILDINGS={
+    email:{label:'Email House',sub:'Every message, kept and searchable',bg:'#e8f0fe',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 7.5l9 6 9-6"/></svg>'},
+    files:{label:'File House',sub:'Documents, deeds and records',bg:'#eaf6ee',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2E6B45" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'},
+    photos:{label:'Photo House',sub:'Pictures, by year and place',bg:'#fdf0e3',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#E7B23C" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9" r="1.6"/><path d="M21 16l-5-5L5 20"/></svg>'}
+  };
+  var CAT_ORDER=['Deeds & titles','Surveys & maps','Documents','Photos','Messages','Other files'];
   async function liveAfterConnect(){
     LIVE.on = true;
     try{ var s = await (await fetch('/api/status')).json(); if(s && s.email){ LIVE.email = s.email; } }catch(e){}
-    try{ var rr = await (await fetch('/api/rooms')).json(); if(rr && (rr.total||0) > 0){ liveNav('house'); liveHouse(); return; } }catch(e){}
+    try{ var rr = await (await fetch('/api/houses')).json(); if(rr && (rr.total||0) > 0){ liveCloud(); return; } }catch(e){}
     renderProviders(); openSetup('Google');
   }
+  async function _pullRounds(maxRounds){
+    var total=0, rounds=0, more=true, r, j;
+    while(more && rounds<maxRounds){
+      rounds++;
+      $('procSub').textContent='Bringing your things in'+(total?(' \u00b7 '+total+' saved so far'):'')+'\u2026';
+      try{ r=await fetch('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({what:_pullWhat})}); j=await r.json(); }
+      catch(e){ break; }
+      if(!r.ok){ if(total===0){ alert((j&&j.error)||'Pull failed'); } break; }
+      total+=j.added||0; more=!!j.more;
+      if((j.added||0)===0 && !more) break;
+    }
+    _moreToPull=more; return total;
+  }
   async function livePull(s){
+    _pullWhat={ emails:s.what.indexOf('emails')>-1, files:s.what.indexOf('files')>-1, photos:s.what.indexOf('photos')>-1 };
     only('processing');
-    var pt=$('procTxt'); if(pt) pt.textContent='Pulling from your Google account…';
-    $('procSub').textContent='Reaching your account and sorting things into rooms… this can take a moment.';
-    try{
-      var body={ what:{
-        emails: s.what.indexOf('emails')>-1,
-        files:  s.what.indexOf('files')>-1,
-        photos: s.what.indexOf('photos')>-1
-      }};
-      var r=await fetch('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-      var j=await r.json();
-      if(!r.ok){ alert(j.error||'Pull failed'); only('activate'); return; }
-      await liveHouse(j.added); liveNav('house');
-    }catch(e){ alert('Could not reach Edsel\u2019s backend yet.'); only('activate'); }
+    var pt=$('procTxt'); if(pt) pt.textContent='Pulling from your Google account\u2026';
+    var n=await _pullRounds(3); liveCloud(n);
+  }
+  async function livePullMore(){
+    only('processing');
+    var pt=$('procTxt'); if(pt) pt.textContent='Bringing in more\u2026';
+    var n=await _pullRounds(4); liveCloud(n);
   }
   function _shortDate(d){ try{ var dt=new Date(d); if(isNaN(dt.getTime())) return String(d).slice(0,11); return MONTHS[dt.getMonth()+1]+' '+dt.getDate(); }catch(e){ return ''; } }
-  var ROOMMETA={
-    email:{label:'Email room',sub:'Messages, kept and searchable',bg:'#e8f0fe',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 7.5l9 6 9-6"/></svg>'},
-    files:{label:'Files room',sub:'Documents and records',bg:'#eaf6ee',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2E6B45" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'},
-    photos:{label:'Photos room',sub:'Pictures, sorted by date',bg:'#fdf0e3',ic:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#E7B23C" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9" r="1.6"/><path d="M21 16l-5-5L5 20"/></svg>'}
-  };
-  async function liveHouse(added){
-    var r=await (await fetch('/api/rooms')).json();
-    var rooms=r.rooms||{};
+  function _yearsDesc(obj){ return Object.keys(obj||{}).map(Number).sort(function(a,b){ if(a===0)return 1; if(b===0)return -1; return b-a; }); }
+  async function liveCloud(added){
+    var r=await (await fetch('/api/houses')).json();
+    var types=r.types||{};
     var h=$('house'); h.innerHTML='';
-    var head=document.createElement('div');
-    head.style.cssText='margin:6px 2px 16px';
-    var who = (window.LIVE && LIVE.email) ? LIVE.email : (r.email||'');
-    head.innerHTML='<div style="font:700 24px/1.1 Poppins,sans-serif;color:#1b2330">Your house</div>'+
-      '<div style="color:#8a8578;margin-top:5px;font-size:14px">'+(r.total||0)+' things, tidied into rooms'+(added?(' \u00b7 '+added+' just arrived'):'')+'</div>'+
+    var who=(window.LIVE && LIVE.email)?LIVE.email:(r.email||'');
+    var head=document.createElement('div'); head.style.cssText='margin:6px 2px 16px';
+    head.innerHTML='<div style="font:700 24px/1.1 Poppins,sans-serif;color:#1b2330">Your cloud</div>'+
+      '<div style="color:#8a8578;margin-top:5px;font-size:14px">'+(r.total||0)+' things, kept safe and filed by year'+(added?(' \u00b7 '+added+' just arrived'):'')+'</div>'+
       (who?'<div style="margin-top:9px;display:inline-flex;align-items:center;gap:7px;background:#eef3ee;border-radius:20px;padding:5px 12px;font-size:12.5px;color:#2E6B45"><span style="width:7px;height:7px;border-radius:50%;background:#2E6B45;flex:0 0 auto"></span>Signed in as '+escapeHtml(who)+'</div>':'');
     h.appendChild(head);
-    Object.keys(rooms).forEach(function(t){
-      var mt=ROOMMETA[t]||{label:t,sub:'',bg:'#eef1f6',ic:''};
+    ['email','files','photos'].forEach(function(t){
+      var b=BUILDINGS[t]; var info=types[t]||{total:0,years:{}};
+      var nyears=Object.keys(info.years||{}).length;
       var c=document.createElement('div');
       c.style.cssText='display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #ece7dc;border-radius:18px;padding:15px 16px;margin:0 0 12px;cursor:pointer;box-shadow:0 6px 18px rgba(20,30,50,.05)';
-      c.innerHTML='<div style="width:48px;height:48px;border-radius:14px;background:'+mt.bg+';display:flex;align-items:center;justify-content:center;flex:0 0 auto">'+mt.ic+'</div>'+
-        '<div style="flex:1;min-width:0"><div style="font:600 17px Poppins,sans-serif;color:#1b2330">'+escapeHtml(mt.label)+'</div><div style="color:#9aa3af;font-size:12.5px;margin-top:1px">'+escapeHtml(mt.sub)+'</div></div>'+
-        '<div style="text-align:right;flex:0 0 auto"><div style="font:600 17px Poppins,sans-serif;color:#2E6B45">'+rooms[t]+'</div><div style="color:#b7bdc7;font-size:11px">things</div></div>'+
+      c.innerHTML='<div style="width:48px;height:48px;border-radius:14px;background:'+b.bg+';display:flex;align-items:center;justify-content:center;flex:0 0 auto">'+b.ic+'</div>'+
+        '<div style="flex:1;min-width:0"><div style="font:600 17px Poppins,sans-serif;color:#1b2330">'+b.label+'</div><div style="color:#9aa3af;font-size:12.5px;margin-top:1px">'+(info.total?(nyears+' year'+(nyears===1?'':'s')+' \u00b7 '+b.sub):b.sub)+'</div></div>'+
+        '<div style="text-align:right;flex:0 0 auto"><div style="font:600 17px Poppins,sans-serif;color:#2E6B45">'+(info.total||0)+'</div><div style="color:#b7bdc7;font-size:11px">things</div></div>'+
         '<div style="color:#c9d0db;font-size:24px;margin-left:2px;flex:0 0 auto">\u203a</div>';
-      c.onclick=function(){ liveRoom(t); };
+      c.onclick=function(){ liveYears(t); };
       h.appendChild(c);
     });
+    if(_moreToPull){
+      var mb=document.createElement('button');
+      mb.style.cssText='display:block;width:100%;margin:6px 0 2px;background:#eef3ee;border:1px solid #cfe3d4;border-radius:14px;padding:13px;font:600 15px Poppins,sans-serif;color:#2E6B45;cursor:pointer';
+      mb.textContent='Keep pulling — there is more in your account';
+      mb.onclick=livePullMore; h.appendChild(mb);
+    }
     only('house'); show($('searchBar')); show($('foot'));
   }
+  async function liveYears(t){
+    liveNav('years');
+    var r=await (await fetch('/api/houses')).json();
+    var info=(r.types||{})[t]||{total:0,years:{}}; var b=BUILDINGS[t];
+    var box=$('roomView'); box.innerHTML='';
+    var bar=document.createElement('div'); bar.style.cssText='display:flex;align-items:center;gap:11px;margin:4px 2px 16px';
+    bar.innerHTML='<button id="yrsBack" style="background:#f2f0ea;border:0;border-radius:11px;padding:9px 13px;font:600 14px Poppins,sans-serif;color:#2E6B45;cursor:pointer">\u2039 Cloud</button>'+
+      '<div style="width:34px;height:34px;border-radius:10px;background:'+b.bg+';display:flex;align-items:center;justify-content:center;flex:0 0 auto">'+b.ic+'</div>'+
+      '<div style="font:600 18px Poppins,sans-serif;color:#1b2330">'+b.label+'</div>';
+    box.appendChild(bar);
+    var grid=document.createElement('div'); grid.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px';
+    var ys=_yearsDesc(info.years);
+    if(!ys.length){ var e=document.createElement('div'); e.style.cssText='color:#9aa3af;padding:30px 2px'; e.textContent='Nothing here yet.'; box.appendChild(e); }
+    ys.forEach(function(y){
+      var cnt=info.years[y];
+      var card=document.createElement('div');
+      card.style.cssText='background:#fff;border:1px solid #ece7dc;border-radius:16px;padding:16px 15px;cursor:pointer;box-shadow:0 6px 18px rgba(20,30,50,.05);min-height:92px;display:flex;flex-direction:column;gap:6px';
+      card.innerHTML='<div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(140deg,#EAF3EC,#F6EFD9);display:flex;align-items:center;justify-content:center">'+doorSvg()+'</div>'+
+        '<div style="font:600 19px Poppins,sans-serif;color:#1b2330;margin-top:2px">'+(y===0?'Undated':y)+'</div>'+
+        '<div style="color:#9aa3af;font-size:12px">'+cnt+' item'+(cnt===1?'':'s')+'</div>';
+      card.onclick=function(){ liveYear(t,y); };
+      grid.appendChild(card);
+    });
+    box.appendChild(grid);
+    only('roomView'); show($('searchBar')); show($('foot'));
+    $('yrsBack').onclick=function(){ liveCloud(); };
+  }
+  async function liveYear(t,y){
+    liveNav('year');
+    var r=await (await fetch('/api/house?type='+encodeURIComponent(t)+'&year='+encodeURIComponent(y))).json();
+    var cats=r.categories||{}; var b=BUILDINGS[t];
+    var box=$('roomView'); box.innerHTML='';
+    var bar=document.createElement('div'); bar.style.cssText='display:flex;align-items:center;gap:11px;margin:4px 2px 14px';
+    bar.innerHTML='<button id="yrBack" style="background:#f2f0ea;border:0;border-radius:11px;padding:9px 13px;font:600 14px Poppins,sans-serif;color:#2E6B45;cursor:pointer">\u2039 '+escapeHtml(b.label)+'</button>'+
+      '<div style="font:600 18px Poppins,sans-serif;color:#1b2330">'+(y===0?'Undated':y)+'</div>'+
+      '<div style="color:#9aa3af;font-size:13px;margin-left:auto">'+(r.total||0)+'</div>';
+    box.appendChild(bar);
+    var order=CAT_ORDER.filter(function(c){return cats[c];}).concat(Object.keys(cats).filter(function(c){return CAT_ORDER.indexOf(c)<0;}));
+    if(!order.length){ var e=document.createElement('div'); e.style.cssText='color:#9aa3af;text-align:center;padding:40px 0'; e.textContent='This year is empty.'; box.appendChild(e); }
+    order.forEach(function(cat){
+      var arr=cats[cat]||[];
+      var sec=document.createElement('div'); sec.style.cssText='margin:2px 0 20px';
+      sec.innerHTML='<div style="display:flex;align-items:baseline;gap:8px;margin:0 2px 10px"><span style="font:600 15px Poppins,sans-serif;color:#2E6B45">'+escapeHtml(cat)+'</span><span style="color:#b7bdc7;font-size:12px">'+arr.length+'</span></div>';
+      if(cat==='Photos'){
+        var grid=document.createElement('div'); grid.style.cssText='display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px';
+        arr.forEach(function(it){
+          var cell=document.createElement('div'); cell.style.cssText='aspect-ratio:1;border-radius:12px;overflow:hidden;background:#eef1f6;cursor:pointer';
+          var img=document.createElement('img'); img.loading='lazy'; img.alt=it.title||'photo'; img.style.cssText='width:100%;height:100%;object-fit:cover';
+          img.src='/api/item?id='+encodeURIComponent(it.id);
+          cell.appendChild(img); cell.onclick=function(){ liveOpen(it); }; grid.appendChild(cell);
+        });
+        sec.appendChild(grid);
+      } else {
+        var palette=['#2563EB','#2E6B45','#E7B23C','#8e44ad','#e74c3c','#0a9396','#c0392b','#1f6f8b'];
+        arr.forEach(function(it,ix){
+          var nm=(it.from||it.title||'?').replace(/<.*/,'').replace(/"/g,'').trim(); var initial=(nm.charAt(0)||'?').toUpperCase();
+          var hasAtt=it.attachments&&it.attachments.length;
+          var row=document.createElement('div');
+          row.style.cssText='display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid #f1f1f4;cursor:pointer';
+          row.innerHTML='<div style="width:40px;height:40px;border-radius:50%;flex:0 0 auto;background:'+palette[ix%palette.length]+';color:#fff;display:flex;align-items:center;justify-content:center;font:600 16px Poppins,sans-serif">'+escapeHtml(initial)+'</div>'+
+            '<div style="flex:1;min-width:0"><div style="font:600 14px Inter;color:#1b2330;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+escapeHtml(it.title||'(no subject)')+'</div><div style="color:#9aa3af;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+escapeHtml(nm||it.snippet||'')+(hasAtt?(' \u00b7 '+it.attachments.length+' attached'):'')+'</div></div>'+
+            (it.date?'<div style="color:#b7bdc7;font-size:11px;flex:0 0 auto;white-space:nowrap">'+escapeHtml(_shortDate(it.date))+'</div>':'');
+          row.onclick=function(){ liveOpen(it); };
+          sec.appendChild(row);
+        });
+      }
+      box.appendChild(sec);
+    });
+    only('roomView'); show($('searchBar')); show($('foot'));
+    $('yrBack').onclick=function(){ liveYears(t); };
+  }
   async function liveSearch(q){
-    if(!q){ liveHouse(); return; }
+    if(!q){ liveCloud(); return; }
     only('results'); show($('searchBar')); show($('countLine')); show($('foot'));
     try{
       var r=await (await fetch('/api/search?q='+encodeURIComponent(q))).json();
@@ -644,48 +733,9 @@
     for(var k=0;k<saved.length;k+=400){
       try{ await fetch('/api/index/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:saved.slice(k,k+400)})}); }catch(ee){}
     }
-    await liveHouse(saved.length);
+    await liveCloud(saved.length);
   }
-  async function liveRoom(t){
-    liveNav('room');
-    var r=await (await fetch('/api/room?type='+encodeURIComponent(t))).json();
-    var items=r.items||[];
-    var box=$('roomView');
-    var mt=ROOMMETA[t]||{label:t,bg:'#eef1f6',ic:''};
-    box.innerHTML='';
-    var bar=document.createElement('div');
-    bar.style.cssText='display:flex;align-items:center;gap:11px;margin:4px 2px 14px';
-    bar.innerHTML='<button id="liveBack" style="background:#f2f0ea;border:0;border-radius:11px;padding:9px 13px;font:600 14px Poppins,sans-serif;color:#2E6B45;cursor:pointer">\u2039 House</button>'+
-      '<div style="width:34px;height:34px;border-radius:10px;background:'+mt.bg+';display:flex;align-items:center;justify-content:center;flex:0 0 auto">'+mt.ic+'</div>'+
-      '<div style="font:600 18px Poppins,sans-serif;color:#1b2330">'+escapeHtml((mt.label||t).replace(' room',''))+'</div>'+
-      '<div style="color:#9aa3af;font-size:13px;margin-left:auto">'+items.length+'</div>';
-    box.appendChild(bar);
-    if(t==='photos'){
-      var grid=document.createElement('div'); grid.style.cssText='display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px';
-      items.forEach(function(it){
-        var cell=document.createElement('div'); cell.style.cssText='aspect-ratio:1;border-radius:12px;overflow:hidden;background:#eef1f6;cursor:pointer';
-        var img=document.createElement('img'); img.loading='lazy'; img.alt=it.title||'photo'; img.style.cssText='width:100%;height:100%;object-fit:cover';
-        img.src='/api/item?id='+encodeURIComponent(it.id);
-        cell.appendChild(img); cell.onclick=function(){ liveOpen(it); }; grid.appendChild(cell);
-      });
-      box.appendChild(grid);
-    } else {
-      var palette=['#2563EB','#2E6B45','#E7B23C','#8e44ad','#e74c3c','#0a9396','#c0392b','#1f6f8b'];
-      items.forEach(function(it,ix){
-        var nm=(it.from||it.title||'?').replace(/<.*/,'').replace(/"/g,'').trim(); var initial=(nm.charAt(0)||'?').toUpperCase();
-        var row=document.createElement('div');
-        row.style.cssText='display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid #f1f1f4;cursor:pointer';
-        row.innerHTML='<div style="width:40px;height:40px;border-radius:50%;flex:0 0 auto;background:'+palette[ix%palette.length]+';color:#fff;display:flex;align-items:center;justify-content:center;font:600 16px Poppins,sans-serif">'+escapeHtml(initial)+'</div>'+
-          '<div style="flex:1;min-width:0"><div style="font:600 14px Inter;color:#1b2330;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+escapeHtml(it.title||'(no subject)')+'</div><div style="color:#9aa3af;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+escapeHtml(nm||it.snippet||'')+'</div></div>'+
-          (it.date?'<div style="color:#b7bdc7;font-size:11px;flex:0 0 auto;white-space:nowrap">'+escapeHtml(_shortDate(it.date))+'</div>':'');
-        row.onclick=function(){ liveOpen(it); };
-        box.appendChild(row);
-      });
-      if(!items.length){ var e=document.createElement('div'); e.style.cssText='color:#9aa3af;text-align:center;padding:40px 0'; e.textContent='This room is empty so far.'; box.appendChild(e); }
-    }
-    only('roomView'); show($('searchBar')); show($('foot'));
-    $('liveBack').onclick=function(){ liveHouse(); };
-  }
+  // (the flat per-type room view was replaced by liveYears + liveYear above)
   // in-app history so Back steps house <- room <- item instead of leaving to sign-in
   function liveNav(v){ try{ history.pushState({edselView:v}, ''); }catch(e){} }
   function _b64urlDecode(s){ try{ s=String(s||'').replace(/-/g,'+').replace(/_/g,'/'); return decodeURIComponent(escape(atob(s))); }catch(e){ try{ return atob(s); }catch(e2){ return ''; } } }
@@ -710,12 +760,32 @@
       var inner='';
       if(body){ var dec=_b64urlDecode(body.data); inner = body.html ? dec : '<pre style="white-space:pre-wrap;margin:0;font-family:inherit">'+escapeHtml(dec)+'</pre>'; }
       else { inner = '<p>'+escapeHtml((m&&m.snippet)||it.snippet||'(no content)')+'</p>'; }
-      var pv=$('modalPv'); pv.style.background='#fff'; pv.style.maxHeight='62vh'; pv.innerHTML='';
+      var pv=$('modalPv'); pv.style.background='#fff'; pv.style.maxHeight='72vh'; pv.style.display='block'; pv.innerHTML='';
       var fr=document.createElement('iframe');
       fr.setAttribute('sandbox','');
-      fr.style.cssText='width:100%;height:62vh;border:0;background:#fff';
+      fr.style.cssText='width:100%;height:50vh;border:0;background:#fff';
       fr.srcdoc='<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank"><div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#1b2330;padding:16px;word-wrap:break-word;overflow-wrap:break-word">'+inner+'</div>';
       pv.appendChild(fr);
+      var atts=(m&&m._attachments)||it.attachments||[];
+      if(atts.length){
+        var ab=document.createElement('div'); ab.style.cssText='padding:12px 14px;border-top:1px solid #eee;background:#fafbfa';
+        ab.innerHTML='<div style="font:600 13px Poppins,sans-serif;color:#2E6B45;margin-bottom:9px">'+atts.length+' attachment'+(atts.length===1?'':'s')+'</div>';
+        var strip=document.createElement('div'); strip.style.cssText='display:flex;flex-wrap:wrap;gap:9px';
+        atts.forEach(function(a){
+          var isImg=(a.mime||'').indexOf('image/')===0;
+          var el=document.createElement('div');
+          if(isImg){
+            el.style.cssText='cursor:pointer;width:72px;height:72px;border-radius:10px;overflow:hidden;background:#eef1f6;border:1px solid #e3e6df';
+            var im=document.createElement('img'); im.loading='lazy'; im.style.cssText='width:100%;height:100%;object-fit:cover'; im.src='/api/item?id='+encodeURIComponent(a.id); el.appendChild(im);
+          } else {
+            el.style.cssText='cursor:pointer;display:flex;align-items:center;gap:7px;background:#fff;border:1px solid #e3e6df;border-radius:10px;padding:9px 12px;font-size:13px;color:#1b2330;max-width:210px';
+            el.innerHTML='<span style="font:600 11px Poppins,sans-serif;color:#2E6B45">'+escapeHtml((((a.name||'file').split('.').pop())||'file').toUpperCase())+'</span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+escapeHtml(a.name||'file')+'</span>';
+          }
+          el.onclick=function(){ window.open('/api/item?id='+encodeURIComponent(a.id),'_blank'); };
+          strip.appendChild(el);
+        });
+        ab.appendChild(strip); pv.appendChild(ab);
+      }
       $('modalFn').textContent=it.title||'(no subject)';
       $('modalSub').textContent=(it.from||'')+(it.date?(' \u00b7 '+it.date):'');
       var db=$('dlBtn'); if(db) db.style.display='none';
@@ -730,9 +800,7 @@
   window.addEventListener('popstate', function(){
     if(!(window.LIVE && window.LIVE.on)) return;
     if($("modal").classList.contains("open")){ closeModal(); return; }
-    var inRoom = !$("roomView").classList.contains("hidden") || !$("results").classList.contains("hidden");
-    if(inRoom){ liveHouse(); return; }
-    liveNav("house");
+    if(!$("roomView").classList.contains("hidden") || !$("results").classList.contains("hidden")){ liveCloud(); return; }
   });
   $("brandHome").onclick=goHome;
   $("saveConnect").onclick=saveConnect;

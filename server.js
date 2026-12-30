@@ -4,7 +4,10 @@
  * What it does:
  *   - "Sign in with Google" (official OAuth, offline access)
  *   - Pulls the user's Gmail + Drive into THEIR OWN storage (Backblaze B2, S3-compatible)
- *   - Serves what it stored back as rooms + search
+ *   - Emails come in whole, WITH their attachments (PDFs, photos) saved too
+ *   - Everything is stamped with a year + month and a type, so it files into
+ *     Buildings (Email / Files / Photos) -> Year -> Type room
+ *   - Serves it all back as those rooms + content search
  *
  * Safety rules baked in:
  *   - Google scopes are READ-ONLY. Edsel literally cannot delete or change
@@ -18,7 +21,7 @@ const express = require('express');
 const cookieSession = require('cookie-session');
 const path = require('path');
 const { google } = require('googleapis');
-const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const crypto = require('crypto');
 
 const app = express();
@@ -76,12 +79,51 @@ async function getJson(key, fallback) {
   catch (e) { return fallback; }
 }
 
+/* ---------------- shared helpers: time, type rooms ---------------- */
+const IMG_RE = /\.(jpe?g|png|gif|heic|heif|webp|bmp|tiff?)$/i;
+
+// Normalized millisecond timestamp for any item (email internalDate, Drive
+// modifiedTime, an attachment's parent date, an upload's date, or a raw header).
+function tsOf(it) {
+  if (!it) return 0;
+  if (typeof it.ts === 'number' && it.ts > 0) return it.ts;
+  const raw = it.ts || it.date || it.modifiedTime || '';
+  if (typeof raw === 'number') return raw;
+  const t = Date.parse(raw);
+  return isNaN(t) ? 0 : t;
+}
+function yearOf(it) { const t = tsOf(it); return t ? new Date(t).getFullYear() : 0; }
+function monthOf(it) { const t = tsOf(it); return t ? (new Date(t).getMonth() + 1) : 0; }
+
+// Which "room" (type) an item belongs to inside a year. AI/content tags can
+// override this later by setting it.category; until then it's a cheap, honest
+// first cut from the name + kind.
+function categoryOf(it) {
+  if (it && it.category) return it.category;
+  if (it && it.room === 'email') return 'Messages';
+  const n = (((it && it.title) || '') + ' ' + ((it && it.name) || '')).toLowerCase();
+  if (/deed|\btitle\b|warranty|conveyance/.test(n)) return 'Deeds & titles';
+  if (/survey|plat|boundary|parcel|cadas|\blot\b|coordinates|utm/.test(n)) return 'Surveys & maps';
+  const isImg = (it && it.room === 'photos') || IMG_RE.test(n) || ((it && it.mimeType || '').indexOf('image/') === 0);
+  if (isImg) return 'Photos';
+  if (/\.(pdf|docx?|txt|rtf|pages)$/i.test(n) || /letter|agreement|contract|receipt|invoice|statement|report|record/.test(n)) return 'Documents';
+  return 'Other files';
+}
+
+// Stamp year/month on an item (derived, non-destructive) for the API responses.
+function withYM(it) {
+  return Object.assign({}, it, { year: yearOf(it), month: monthOf(it), category: categoryOf(it) });
+}
+
 /* ---------------- google auth ---------------- */
 function oauth() { return new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT); }
 function configured() { return !!(CLIENT_ID && CLIENT_SECRET); }
 
+function userKey(email) { return '_edsel/users/' + encodeURIComponent(email) + '.json'; }
+function indexKey(email) { return '_edsel/index/' + encodeURIComponent(email) + '.json'; }
+
 async function clientForEmail(email) {
-  const u = await getJson('_edsel/users/' + encodeURIComponent(email) + '.json', null);
+  const u = await getJson(userKey(email), null);
   if (!u || !u.refresh_token) throw new Error('not connected');
   const o = oauth();
   o.setCredentials({ refresh_token: u.refresh_token });
@@ -99,7 +141,6 @@ app.get('/auth/google/callback', async (req, res) => {
   try {
     if (req.query.error) { console.error('[oauth] provider error:', req.query.error); return res.redirect('/?error=' + encodeURIComponent(req.query.error)); }
     const { tokens } = await oauth().getToken(req.query.code);
-    // Prefer the email from the id_token (no extra API call = fewer failure points).
     let email = null;
     try {
       if (tokens.id_token) {
@@ -115,10 +156,11 @@ app.get('/auth/google/callback', async (req, res) => {
     if (!email) throw new Error('could not read email from Google');
     req.session.email = email;
     if (storageReady()) {
-      const existing = await getJson('_edsel/users/' + encodeURIComponent(email) + '.json', {});
-      await putJson('_edsel/users/' + encodeURIComponent(email) + '.json', {
+      const existing = await getJson(userKey(email), {});
+      await putJson(userKey(email), {
         email,
         refresh_token: tokens.refresh_token || existing.refresh_token || null,
+        cursors: existing.cursors || {},
         connectedAt: new Date().toISOString()
       });
     }
@@ -140,113 +182,239 @@ app.get('/api/status', (req, res) => {
   });
 });
 
-// Pull a batch of mail + drive into the user's storage, update the index.
+/* ------- email parsing helpers ------- */
+function b64urlToBuf(d) {
+  try { return Buffer.from(String(d || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
+  catch (e) { return Buffer.alloc(0); }
+}
+// Plain-text (for search) from a Gmail payload. HTML is stripped if that's all there is.
+function emailText(payload) {
+  let txt = '';
+  function walk(p) {
+    if (!p) return;
+    if (p.mimeType === 'text/plain' && p.body && p.body.data) txt += ' ' + b64urlToBuf(p.body.data).toString('utf8');
+    else if (p.mimeType === 'text/html' && p.body && p.body.data && !txt) txt += ' ' + b64urlToBuf(p.body.data).toString('utf8').replace(/<[^>]+>/g, ' ');
+    if (p.parts) p.parts.forEach(walk);
+  }
+  walk(payload);
+  return txt.replace(/\s+/g, ' ').trim().slice(0, 4000);
+}
+// Every real attachment on a message (named parts, plus inline images).
+function collectAttachmentParts(payload) {
+  const out = [];
+  function walk(p) {
+    if (!p) return;
+    const hasAtt = p.body && p.body.attachmentId;
+    const isImg = (p.mimeType || '').indexOf('image/') === 0;
+    if (hasAtt && (p.filename || isImg)) {
+      out.push({
+        attachmentId: p.body.attachmentId,
+        filename: p.filename || ('image.' + (((p.mimeType || '').split('/')[1]) || 'bin')),
+        mimeType: p.mimeType || 'application/octet-stream',
+        size: (p.body && p.body.size) || 0
+      });
+    }
+    if (p.parts) p.parts.forEach(walk);
+  }
+  walk(payload);
+  return out;
+}
+const MAX_ATT_BYTES = 25 * 1024 * 1024; // skip anything over 25MB per attachment (memory safety)
+
+// Pull mail + drive into the user's storage, update the index. Paginated:
+// each run continues where the last one left off (cursors stored per user),
+// and returns `more` so the client can keep pulling until done.
 app.post('/api/pull', async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected. Sign in with Google first.' });
   if (!storageReady()) return res.status(503).json({ error: 'Storage is not set up yet. Add the Backblaze keys in Render.' });
 
   const want = (req.body && req.body.what) || { emails: true, files: true, photos: false };
-  const limit = Math.min((req.body && req.body.limit) || 25, 100); // first-batch cap; lifted once a test run is clean
+  const emailLimit = Math.min((req.body && req.body.emailLimit) || 60, 100);
+  const fileLimit = Math.min((req.body && req.body.fileLimit) || 40, 80);
 
   try {
     const auth = await clientForEmail(email);
-    const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
+    const user = await getJson(userKey(email), {});
+    const cursors = user.cursors || {};
+    const index = await getJson(indexKey(email), { items: [] });
     const have = new Set(index.items.map(i => i.room + ':' + i.id));
     let added = 0, skipped = 0;
+    let moreEmails = false, moreFiles = false;
 
-    if (want.emails) {
+    /* ---- emails (whole, with attachments) ---- */
+    if (want.emails && cursors.gmail !== 'done') {
       const gmail = google.gmail({ version: 'v1', auth });
-      const list = await gmail.users.messages.list({ userId: 'me', maxResults: limit });
+      const list = await gmail.users.messages.list({
+        userId: 'me', maxResults: emailLimit,
+        pageToken: (cursors.gmail && cursors.gmail !== 'done') ? cursors.gmail : undefined
+      });
       for (const ref of (list.data.messages || [])) {
         if (have.has('email:' + ref.id)) continue;
         try {
           const m = await gmail.users.messages.get({ userId: 'me', id: ref.id, format: 'full' });
           const h = {};
           ((m.data.payload && m.data.payload.headers) || []).forEach(x => { h[x.name.toLowerCase()] = x.value; });
+          const ts = Number(m.data.internalDate) || Date.parse(h['date'] || '') || 0;
           const key = '_edsel/data/' + encodeURIComponent(email) + '/email/' + ref.id + '.json';
           await putJson(key, m.data);
+
+          // save every attachment into its own type room, filed to the email's year
+          const attRefs = [];
+          for (const a of collectAttachmentParts(m.data.payload)) {
+            if (!a.size || a.size > MAX_ATT_BYTES) continue;
+            try {
+              const got = await gmail.users.messages.attachments.get({ userId: 'me', messageId: ref.id, id: a.attachmentId });
+              const buf = b64urlToBuf(got.data.data);
+              if (!buf.length) continue;
+              const isImg = (a.mimeType || '').indexOf('image/') === 0;
+              const room = isImg ? 'photos' : 'files';
+              const aid = ref.id + '_att_' + crypto.randomBytes(4).toString('hex');
+              const safe = a.filename.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
+              const akey = '_edsel/data/' + encodeURIComponent(email) + '/' + room + '/' + aid + '_' + safe;
+              await putBytes(akey, buf, a.mimeType);
+              const aitem = {
+                id: aid, room, key: akey, title: a.filename, mimeType: a.mimeType,
+                size: buf.length, ts, date: h['date'] || '', fromEmail: ref.id,
+                fromSubject: h['subject'] || ''
+              };
+              index.items.push(aitem); have.add(room + ':' + aid); added++;
+              attRefs.push({ id: aid, name: a.filename, mime: a.mimeType, room });
+            } catch (e) { /* skip one bad attachment, keep the email */ }
+          }
+
           index.items.push({
             id: ref.id, room: 'email', key,
             title: h['subject'] || '(no subject)',
-            from: h['from'] || '', date: h['date'] || '',
-            snippet: m.data.snippet || ''
+            from: h['from'] || '', date: h['date'] || '', ts,
+            snippet: m.data.snippet || '',
+            text: emailText(m.data.payload),
+            attachments: attRefs
           });
-          added++;
+          have.add('email:' + ref.id); added++;
         } catch (e) { skipped++; }
       }
+      cursors.gmail = list.data.nextPageToken || 'done';
+      moreEmails = cursors.gmail !== 'done';
     }
 
-    if (want.files) {
+    /* ---- drive files ---- */
+    if (want.files && cursors.drive !== 'done') {
       const drive = google.drive({ version: 'v3', auth });
       const list = await drive.files.list({
         q: "trashed=false and not mimeType contains 'application/vnd.google-apps'",
-        pageSize: limit, orderBy: 'modifiedTime desc',
-        fields: 'files(id,name,mimeType,size,modifiedTime)'
+        pageSize: fileLimit, orderBy: 'modifiedTime desc',
+        pageToken: (cursors.drive && cursors.drive !== 'done') ? cursors.drive : undefined,
+        fields: 'nextPageToken, files(id,name,mimeType,size,modifiedTime,createdTime)'
       });
       for (const f of (list.data.files || [])) {
-        if (have.has('files:' + f.id)) continue;
+        if (have.has('files:' + f.id) || have.has('photos:' + f.id)) continue;
         try {
           const bin = await drive.files.get({ fileId: f.id, alt: 'media' }, { responseType: 'arraybuffer' });
           const buf = Buffer.from(bin.data);
+          const isImg = (f.mimeType || '').indexOf('image/') === 0 || IMG_RE.test(f.name || '');
+          const room = isImg ? 'photos' : 'files';
           const key = '_edsel/data/' + encodeURIComponent(email) + '/drive/' + f.id;
           await putBytes(key, buf, f.mimeType);
           index.items.push({
-            id: f.id, room: 'files', key,
-            title: f.name, mimeType: f.mimeType,
-            size: Number(f.size || buf.length), date: f.modifiedTime || ''
+            id: f.id, room, key, title: f.name, mimeType: f.mimeType,
+            size: Number(f.size || buf.length),
+            date: f.modifiedTime || f.createdTime || '',
+            ts: Date.parse(f.modifiedTime || f.createdTime || '') || 0
           });
-          added++;
+          have.add(room + ':' + f.id); added++;
         } catch (e) { skipped++; }
       }
+      cursors.drive = list.data.nextPageToken || 'done';
+      moreFiles = cursors.drive !== 'done';
     }
 
-    await putJson('_edsel/index/' + encodeURIComponent(email) + '.json', index);
-    res.json({ ok: true, added, skipped, total: index.items.length });
+    user.cursors = cursors;
+    await putJson(userKey(email), user);
+    await putJson(indexKey(email), index);
+    const more = (want.emails && moreEmails) || (want.files && moreFiles);
+    res.json({ ok: true, added, skipped, total: index.items.length, more });
   } catch (e) {
     res.status(500).json({ error: e.message || 'pull failed' });
   }
 });
 
+// Top level: the three Buildings, each with its per-year counts.
+app.get('/api/houses', async (req, res) => {
+  const email = req.session && req.session.email;
+  if (!email) return res.status(401).json({ error: 'Not connected.' });
+  const index = await getJson(indexKey(email), { items: [] });
+  const types = { email: { total: 0, years: {} }, files: { total: 0, years: {} }, photos: { total: 0, years: {} } };
+  index.items.forEach(i => {
+    const t = types[i.room]; if (!t) return;
+    t.total++;
+    const y = yearOf(i) || 0;
+    t.years[y] = (t.years[y] || 0) + 1;
+  });
+  res.json({ email, total: index.items.length, types });
+});
+
+// One Building + one year: items grouped into type rooms.
+app.get('/api/house', async (req, res) => {
+  const email = req.session && req.session.email;
+  if (!email) return res.status(401).json({ error: 'Not connected.' });
+  const type = req.query.type;
+  const year = Number(req.query.year) || 0;
+  const index = await getJson(indexKey(email), { items: [] });
+  const rows = index.items
+    .filter(i => i.room === type && (yearOf(i) || 0) === year)
+    .map(withYM)
+    .sort((a, b) => tsOf(b) - tsOf(a));
+  const categories = {};
+  rows.forEach(i => { (categories[i.category] = categories[i.category] || []).push(i); });
+  res.json({ type, year, total: rows.length, categories });
+});
+
+// Back-compat: flat list of a whole type (used by older views / quick checks).
 app.get('/api/rooms', async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected.' });
-  const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
+  const index = await getJson(indexKey(email), { items: [] });
   const rooms = {};
   index.items.forEach(i => { rooms[i.room] = (rooms[i.room] || 0) + 1; });
   res.json({ email, total: index.items.length, rooms });
 });
-
 app.get('/api/room', async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected.' });
   const type = req.query.type;
-  const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
-  res.json({ items: index.items.filter(i => i.room === type).slice(0, 500) });
+  const index = await getJson(indexKey(email), { items: [] });
+  res.json({ items: index.items.filter(i => i.room === type).map(withYM).sort((a, b) => tsOf(b) - tsOf(a)).slice(0, 1000) });
 });
 
 app.get('/api/search', async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected.' });
   const q = String(req.query.q || '').toLowerCase().trim();
-  const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
+  const index = await getJson(indexKey(email), { items: [] });
   if (!q) return res.json({ items: [] });
   const hits = index.items.filter(i =>
     (i.title || '').toLowerCase().includes(q) ||
     (i.from || '').toLowerCase().includes(q) ||
-    (i.snippet || '').toLowerCase().includes(q)
-  ).slice(0, 200);
+    (i.snippet || '').toLowerCase().includes(q) ||
+    (i.text || '').toLowerCase().includes(q) ||
+    (i.fromSubject || '').toLowerCase().includes(q) ||
+    (Array.isArray(i.tags) ? i.tags.join(' ').toLowerCase().includes(q) : false) ||
+    String(yearOf(i) || '').includes(q)
+  ).map(withYM).slice(0, 300);
   res.json({ items: hits });
 });
 
 app.get('/api/item', async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected.' });
-  const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
+  const index = await getJson(indexKey(email), { items: [] });
   const it = index.items.find(i => i.id === req.query.id);
   if (!it) return res.status(404).json({ error: 'not found' });
   if (it.room === 'email') {
-    res.json(await getJson(it.key, {}));
+    const m = await getJson(it.key, {});
+    m._attachments = it.attachments || [];
+    res.json(m);
   } else {
     const buf = await getBytes(it.key);
     res.setHeader('Content-Type', it.mimeType || 'application/octet-stream');
@@ -254,20 +422,14 @@ app.get('/api/item', async (req, res) => {
   }
 });
 
-// Clearing from the account is intentionally OFF. Read-only scopes mean Edsel
-// cannot delete anything yet; this will be built and gated behind a verified
-// backup and an explicit per-run okay before it is ever enabled.
+// Clearing from the account is intentionally OFF (read-only scopes).
 app.all('/api/clear', (req, res) => {
   res.status(403).json({ error: 'Clearing is turned off. Edsel is read-only right now and cannot delete anything from your account.' });
 });
 
-// Real storage self-test: proves the Backblaze keyID, applicationKey, bucket,
-// endpoint and region are all correct by actually writing + reading + deleting
-// a tiny object. Never returns any secret value.
-const { DeleteObjectCommand } = require('@aws-sdk/client-s3');
 app.get('/api/storagecheck', async (req, res) => {
   if (!storageReady()) {
-    const missing = ['B2_BUCKET','B2_ENDPOINT','B2_KEY_ID','B2_APP_KEY'].filter(k => !process.env[k]);
+    const missing = ['B2_BUCKET', 'B2_ENDPOINT', 'B2_KEY_ID', 'B2_APP_KEY'].filter(k => !process.env[k]);
     return res.json({ ok: false, reason: 'missing', missing });
   }
   const key = '_edsel/_healthcheck.txt';
@@ -282,10 +444,7 @@ app.get('/api/storagecheck', async (req, res) => {
 });
 
 // Upload a single file (a photo or document the user drops in, e.g. from a
-// Google Takeout export) straight into the user's Backblaze storage. The
-// file bytes are the raw request body; name/room/date come as query params.
-// Does NOT touch the index per file (that would be O(n^2) for a big export) —
-// the client collects the returned items and commits them in batches below.
+// Google Takeout export) straight into the user's Backblaze storage.
 app.post('/api/upload', express.raw({ type: '*/*', limit: '80mb' }), async (req, res) => {
   const email = req.session && req.session.email;
   if (!email) return res.status(401).json({ error: 'Not connected. Sign in with Google first.' });
@@ -301,7 +460,7 @@ app.post('/api/upload', express.raw({ type: '*/*', limit: '80mb' }), async (req,
     const safe = name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
     const key = '_edsel/data/' + encodeURIComponent(email) + '/' + room + '/' + id + '_' + safe;
     await putBytes(key, buf, ctype);
-    res.json({ ok: true, item: { id, room, key, title: name, mimeType: ctype, size: buf.length, date } });
+    res.json({ ok: true, item: { id, room, key, title: name, mimeType: ctype, size: buf.length, date, ts: Date.parse(date) || 0 } });
   } catch (e) {
     res.status(500).json({ error: e.message || 'upload failed' });
   }
@@ -314,13 +473,16 @@ app.post('/api/index/add', async (req, res) => {
   if (!storageReady()) return res.status(503).json({ error: 'Storage is not set up yet.' });
   try {
     const items = (req.body && req.body.items) || [];
-    const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
+    const index = await getJson(indexKey(email), { items: [] });
     const have = new Set(index.items.map(i => i.room + ':' + i.id));
     let added = 0;
     items.forEach(it => {
-      if (it && it.id && it.key && !have.has(it.room + ':' + it.id)) { index.items.push(it); have.add(it.room + ':' + it.id); added++; }
+      if (it && it.id && it.key && !have.has(it.room + ':' + it.id)) {
+        if (!it.ts) it.ts = Date.parse(it.date || '') || 0;
+        index.items.push(it); have.add(it.room + ':' + it.id); added++;
+      }
     });
-    await putJson('_edsel/index/' + encodeURIComponent(email) + '.json', index);
+    await putJson(indexKey(email), index);
     res.json({ ok: true, added, total: index.items.length });
   } catch (e) {
     res.status(500).json({ error: e.message || 'index update failed' });
