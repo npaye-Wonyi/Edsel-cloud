@@ -1,15 +1,9 @@
-var C='edsel-v1';
-var SHELL=['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
-self.addEventListener('install',function(e){ self.skipWaiting(); e.waitUntil(caches.open(C).then(function(c){return c.addAll(SHELL);}).catch(function(){})); });
-self.addEventListener('activate',function(e){ e.waitUntil(self.clients.claim()); });
-self.addEventListener('fetch',function(e){
-  if(e.request.method!=='GET') return;
-  e.respondWith(
-    caches.match(e.request).then(function(r){
-      return r || fetch(e.request).then(function(resp){
-        try{ if(new URL(e.request.url).origin===location.origin){ var cl=resp.clone(); caches.open(C).then(function(c){c.put(e.request,cl);}); } }catch(x){}
-        return resp;
-      }).catch(function(){ return caches.match('./index.html'); });
-    })
-  );
+// Self-retiring worker: clears the old cache so visitors always get the newest version.
+self.addEventListener('install', function(){ self.skipWaiting(); });
+self.addEventListener('activate', function(e){
+  e.waitUntil((async function(){
+    try{ var keys = await caches.keys(); await Promise.all(keys.map(function(k){ return caches.delete(k); })); }catch(x){}
+    try{ await self.registration.unregister(); }catch(x){}
+    try{ var cs = await self.clients.matchAll(); cs.forEach(function(c){ c.navigate(c.url); }); }catch(x){}
+  })());
 });
