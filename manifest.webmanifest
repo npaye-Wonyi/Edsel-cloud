@@ -1,0 +1,14 @@
+{
+  "name": "Edsel Cloud",
+  "short_name": "Edsel Cloud",
+  "description": "Clear the clutter, keep everything — your archive in rooms you can walk.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1C4A32",
+  "theme_color": "#1C4A32",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
