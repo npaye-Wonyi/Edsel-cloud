@@ -173,7 +173,6 @@
     <p>Your whole account — cleared, kept, and searchable. Add Edsel to your phone to begin.</p>
     <div class="btnrow"><button class="btn gold" id="downloadBtn">Download Edsel</button></div>
     <div id="downloadHow" class="muted" style="margin:12px auto 0;max-width:360px;font-size:14px"></div>
-    <button class="linklike" id="continueBrowser">or continue in your browser</button>
   </section>
 
   <!-- APP HOME (after download) -->
@@ -541,7 +540,7 @@
   }
 
   // ---------- wire up ----------
-  function goHome(){ only("empty"); }
+  function goHome(){ only(isStandalone()?"empty":"landing"); }
   $("connectStart").onclick=function(){ renderProviders(); only("connect"); };
   $("tryFiles").onclick=function(){ $("filePick").click(); };
   $("addBtn").onclick=function(){ $("filePick").click(); };
@@ -574,7 +573,6 @@
     if(deferredPrompt){ deferredPrompt.prompt(); deferredPrompt.userChoice.then(function(){ deferredPrompt=null; }); }
     else { setDownloadHow(); }
   };
-  $("continueBrowser").onclick=function(){ only("empty"); };
   if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
 })();
 </script>
