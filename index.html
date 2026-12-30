@@ -326,7 +326,7 @@
   var curProvider="";
 
   var PROVIDERS=[
-    {id:"Google",name:"Google",desc:"Gmail · Drive · Photos",live:true,tint:"#4285F4"},
+    {id:"Google",name:"Google",desc:"Gmail · Drive",live:true,tint:"#4285F4"},
     {id:"Microsoft 365",name:"Microsoft 365",desc:"Outlook · OneDrive · SharePoint",live:false,tint:"#2B6FD6"},
     {id:"Salesforce",name:"Salesforce",desc:"Files, attachments & old records",live:false,tint:"#00A1E0"},
     {id:"Slack",name:"Slack",desc:"Old files & messages",live:false,tint:"#611F69"},
@@ -467,6 +467,7 @@
     return c;
   }
   function runSearch(q){
+    if(window.LIVE && window.LIVE.on){ return liveSearch(q.trim()); }
     q=q.trim().toLowerCase();
     if(!q){ only("house"); renderHouse(); show($("searchBar")); show($("countLine")); show($("foot")); $("searchInput").value=""; return; }
     only("results"); show($("searchBar")); show($("countLine")); show($("foot"));
@@ -554,7 +555,7 @@
   async function livePull(s){
     only('processing');
     var pt=$('procTxt'); if(pt) pt.textContent='Pulling from your Google account…';
-    $('procSub').textContent='Signing in and reaching your account…';
+    $('procSub').textContent='Reaching your account and sorting things into rooms… this can take a moment.';
     try{
       var body={ what:{
         emails: s.what.indexOf('emails')>-1,
@@ -580,6 +581,23 @@
     });
     only('house'); show($('searchBar')); show($('countLine')); show($('foot'));
     $('countLine').textContent=(r.total||0)+' things in your house'+(added?(' \u00b7 '+added+' just pulled'):'');
+  }
+  async function liveSearch(q){
+    if(!q){ liveHouse(); return; }
+    only('results'); show($('searchBar')); show($('countLine')); show($('foot'));
+    try{
+      var r=await (await fetch('/api/search?q='+encodeURIComponent(q))).json();
+      var items=r.items||[];
+      $('resCrumb').textContent=items.length+' result'+(items.length===1?'':'s')+' for \u201c'+q+'\u201d';
+      var grid=$('resGrid'); grid.style.display='block'; grid.innerHTML='';
+      items.forEach(function(it){
+        var row=document.createElement('div');
+        row.style.cssText='border-bottom:1px solid #eee;padding:12px 2px;cursor:pointer';
+        row.innerHTML='<div style="font-weight:600">'+escapeHtml(it.title||'(untitled)')+'</div><div style="color:#8a8578;font-size:13px;margin-top:2px">'+escapeHtml(it.from||it.date||'')+'</div>';
+        row.onclick=function(){ liveOpen(it); };
+        grid.appendChild(row);
+      });
+    }catch(e){}
   }
   async function liveRoom(t){
     var r=await (await fetch('/api/room?type='+encodeURIComponent(t))).json();

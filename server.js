@@ -138,25 +138,27 @@ app.post('/api/pull', async (req, res) => {
     const auth = await clientForEmail(email);
     const index = await getJson('_edsel/index/' + encodeURIComponent(email) + '.json', { items: [] });
     const have = new Set(index.items.map(i => i.room + ':' + i.id));
-    let added = 0;
+    let added = 0, skipped = 0;
 
     if (want.emails) {
       const gmail = google.gmail({ version: 'v1', auth });
       const list = await gmail.users.messages.list({ userId: 'me', maxResults: limit });
       for (const ref of (list.data.messages || [])) {
         if (have.has('email:' + ref.id)) continue;
-        const m = await gmail.users.messages.get({ userId: 'me', id: ref.id, format: 'full' });
-        const h = {};
-        ((m.data.payload && m.data.payload.headers) || []).forEach(x => { h[x.name.toLowerCase()] = x.value; });
-        const key = '_edsel/data/' + encodeURIComponent(email) + '/email/' + ref.id + '.json';
-        await putJson(key, m.data);
-        index.items.push({
-          id: ref.id, room: 'email', key,
-          title: h['subject'] || '(no subject)',
-          from: h['from'] || '', date: h['date'] || '',
-          snippet: m.data.snippet || ''
-        });
-        added++;
+        try {
+          const m = await gmail.users.messages.get({ userId: 'me', id: ref.id, format: 'full' });
+          const h = {};
+          ((m.data.payload && m.data.payload.headers) || []).forEach(x => { h[x.name.toLowerCase()] = x.value; });
+          const key = '_edsel/data/' + encodeURIComponent(email) + '/email/' + ref.id + '.json';
+          await putJson(key, m.data);
+          index.items.push({
+            id: ref.id, room: 'email', key,
+            title: h['subject'] || '(no subject)',
+            from: h['from'] || '', date: h['date'] || '',
+            snippet: m.data.snippet || ''
+          });
+          added++;
+        } catch (e) { skipped++; }
       }
     }
 
@@ -169,21 +171,23 @@ app.post('/api/pull', async (req, res) => {
       });
       for (const f of (list.data.files || [])) {
         if (have.has('files:' + f.id)) continue;
-        const bin = await drive.files.get({ fileId: f.id, alt: 'media' }, { responseType: 'arraybuffer' });
-        const buf = Buffer.from(bin.data);
-        const key = '_edsel/data/' + encodeURIComponent(email) + '/drive/' + f.id;
-        await putBytes(key, buf, f.mimeType);
-        index.items.push({
-          id: f.id, room: 'files', key,
-          title: f.name, mimeType: f.mimeType,
-          size: Number(f.size || buf.length), date: f.modifiedTime || ''
-        });
-        added++;
+        try {
+          const bin = await drive.files.get({ fileId: f.id, alt: 'media' }, { responseType: 'arraybuffer' });
+          const buf = Buffer.from(bin.data);
+          const key = '_edsel/data/' + encodeURIComponent(email) + '/drive/' + f.id;
+          await putBytes(key, buf, f.mimeType);
+          index.items.push({
+            id: f.id, room: 'files', key,
+            title: f.name, mimeType: f.mimeType,
+            size: Number(f.size || buf.length), date: f.modifiedTime || ''
+          });
+          added++;
+        } catch (e) { skipped++; }
       }
     }
 
     await putJson('_edsel/index/' + encodeURIComponent(email) + '.json', index);
-    res.json({ ok: true, added, total: index.items.length });
+    res.json({ ok: true, added, skipped, total: index.items.length });
   } catch (e) {
     res.status(500).json({ error: e.message || 'pull failed' });
   }
