@@ -355,7 +355,7 @@
         ? '<div class="pa"><button class="btn sm">Connect ›</button></div>'
         : '<div class="pa"><span class="soon">'+(p.via||"Coming soon")+'</span></div>';
       c.innerHTML='<div class="prov-top">'+av+'<div class="prov-txt"><div class="pn">'+p.name+'</div><div class="pd">'+p.desc+'</div></div></div>'+act;
-      if(p.live){ c.querySelector("button").onclick=function(){ openSetup(p.id); }; }
+      if(p.live){ c.querySelector("button").onclick=function(){ if(/google/i.test(p.name)||p.id==="Google"){ location.href="/auth/google"; } else { openSetup(p.id); } }; }
       g.appendChild(c);
     });
   }
@@ -378,6 +378,7 @@
       clear:$("fClear").value
     };
     try{ localStorage.setItem("edsel_settings", JSON.stringify(s)); }catch(e){}
+    if(window.LIVE && window.LIVE.on){ livePull(s); return; }
     $("actProv").textContent="For your "+s.provider+" account";
     $("actSumm").innerHTML=
       "<div>Pull <b>"+s.what+"</b> not opened or used in <b>"+s.age+"</b>.</div>"+
@@ -541,6 +542,70 @@
 
   // ---------- wire up ----------
   function goHome(){ only(isStandalone()?"empty":"landing"); }
+
+  // ---------- LIVE (real backend: Google + storage) ----------
+  window.LIVE = { on:false, email:null };
+  async function liveAfterConnect(){
+    try{
+      var s = await (await fetch('/api/status')).json();
+      if(s && s.connected){ LIVE.on = true; LIVE.email = s.email; renderProviders(); openSetup('Google'); }
+    }catch(e){}
+  }
+  async function livePull(s){
+    only('processing');
+    var pt=$('procTxt'); if(pt) pt.textContent='Pulling from your Google account…';
+    $('procSub').textContent='Signing in and reaching your account…';
+    try{
+      var body={ what:{
+        emails: s.what.indexOf('emails')>-1,
+        files:  s.what.indexOf('files')>-1,
+        photos: s.what.indexOf('photos')>-1
+      }};
+      var r=await fetch('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      var j=await r.json();
+      if(!r.ok){ alert(j.error||'Pull failed'); only('activate'); return; }
+      await liveHouse(j.added);
+    }catch(e){ alert('Could not reach Edsel\u2019s backend yet.'); only('activate'); }
+  }
+  async function liveHouse(added){
+    var r=await (await fetch('/api/rooms')).json();
+    var rooms=r.rooms||{}, labels={email:'\uD83D\uDCE7 Email',files:'\uD83D\uDCC1 Files',photos:'\uD83D\uDDBC Photos'};
+    var h=$('house'); h.innerHTML='';
+    Object.keys(rooms).forEach(function(t){
+      var c=document.createElement('div');
+      c.style.cssText='border:1px solid #e7e2d8;border-radius:16px;padding:18px;margin:10px 0;cursor:pointer;background:#fff';
+      c.innerHTML='<div style="font-weight:600;font-size:17px">'+(labels[t]||t)+'</div><div style="color:#8a8578;margin-top:4px">'+rooms[t]+' things</div>';
+      c.onclick=function(){ liveRoom(t); };
+      h.appendChild(c);
+    });
+    only('house'); show($('searchBar')); show($('countLine')); show($('foot'));
+    $('countLine').textContent=(r.total||0)+' things in your house'+(added?(' \u00b7 '+added+' just pulled'):'');
+  }
+  async function liveRoom(t){
+    var r=await (await fetch('/api/room?type='+encodeURIComponent(t))).json();
+    var box=$('roomView');
+    box.innerHTML='<div class="backbar"><button id="liveBack">\u2039 House</button></div>';
+    (r.items||[]).forEach(function(it){
+      var row=document.createElement('div');
+      row.style.cssText='border-bottom:1px solid #eee;padding:12px 2px;cursor:pointer';
+      row.innerHTML='<div style="font-weight:600">'+escapeHtml(it.title||'(untitled)')+'</div><div style="color:#8a8578;font-size:13px;margin-top:2px">'+escapeHtml(it.from||it.date||'')+'</div>';
+      row.onclick=function(){ liveOpen(it); };
+      box.appendChild(row);
+    });
+    only('roomView'); show($('searchBar')); show($('countLine')); show($('foot'));
+    $('liveBack').onclick=function(){ liveHouse(); };
+  }
+  async function liveOpen(it){
+    if(it.room==='email'){
+      var m=await (await fetch('/api/item?id='+encodeURIComponent(it.id))).json();
+      $('modalPv').innerHTML='<p style="padding:14px;margin:0;white-space:pre-wrap">'+escapeHtml((m&&m.snippet)||it.snippet||'')+'</p>';
+      $('modalFn').textContent=it.title||'(no subject)';
+      $('modalSub').textContent=(it.from||'')+(it.date?(' \u00b7 '+it.date):'');
+      $('modal').classList.add('open');
+    } else {
+      window.open('/api/item?id='+encodeURIComponent(it.id),'_blank');
+    }
+  }
   $("connectStart").onclick=function(){ renderProviders(); only("connect"); };
   $("tryFiles").onclick=function(){ $("filePick").click(); };
   $("addBtn").onclick=function(){ $("filePick").click(); };
@@ -573,7 +638,11 @@
     if(deferredPrompt){ deferredPrompt.prompt(); deferredPrompt.userChoice.then(function(){ deferredPrompt=null; }); }
     else { setDownloadHow(); }
   };
-  if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
+  var _qp=new URLSearchParams(location.search);
+  if(_qp.get("connected")==="1"){
+    try{ history.replaceState({},"",location.pathname); }catch(e){}
+    liveAfterConnect();
+  } else if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
 })();
 </script>
 </body>

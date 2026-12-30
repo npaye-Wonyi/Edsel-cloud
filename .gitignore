@@ -1,0 +1,6 @@
+node_modules/
+# local working images not used by the app
+Edsel Cloud - *.jpg
+Edsel Cloud illustration*.png
+hero-boy.png
+edsel-mark.png

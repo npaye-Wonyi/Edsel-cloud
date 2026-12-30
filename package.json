@@ -1,0 +1,14 @@
+{
+  "name": "edsel-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Edsel Cloud backend — Sign in with Google, pull mail and Drive into the user's own storage, serve as walkable rooms.",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.654.0",
+    "cookie-session": "^2.1.0",
+    "express": "^4.21.0",
+    "googleapis": "^144.0.0"
+  }
+}
