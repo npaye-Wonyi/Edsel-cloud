@@ -166,13 +166,18 @@
 
 <div class="wrap">
 
-  <!-- HOME / EMPTY STATE -->
-  <section id="empty" class="empty">
-    <div id="installCard" class="installcard hidden">
-      <img src="icon-192.png" alt="" width="42" height="42" style="border-radius:11px">
-      <div class="ic-txt"><strong>Download Edsel to your phone</strong><span id="installHow"></span></div>
-      <button class="btn gold hidden" id="installBtn">Install</button>
-    </div>
+  <!-- LANDING / DOWNLOAD GATE -->
+  <section id="landing" class="empty">
+    <div class="house-hero"><img src="hero.jpg" alt="A boy sorting his photos and files into tidy folders" style="width:100%;max-width:540px;border-radius:20px;display:block;margin:0 auto"></div>
+    <h1>Clear the clutter.<br>Keep everything.</h1>
+    <p>Your whole account — cleared, kept, and searchable. Add Edsel to your phone to begin.</p>
+    <div class="btnrow"><button class="btn gold" id="downloadBtn">Download Edsel</button></div>
+    <div id="downloadHow" class="muted" style="margin:12px auto 0;max-width:360px;font-size:14px"></div>
+    <button class="linklike" id="continueBrowser">or continue in your browser</button>
+  </section>
+
+  <!-- APP HOME (after download) -->
+  <section id="empty" class="empty hidden">
     <div class="house-hero">
       <img src="hero.jpg" alt="A boy sorting his photos and files into tidy folders" style="width:100%;max-width:540px;border-radius:20px;display:block;margin:0 auto">
     </div>
@@ -335,7 +340,7 @@
   var $=function(id){return document.getElementById(id);};
   function show(el){el&&el.classList.remove("hidden");}
   function hide(el){el&&el.classList.add("hidden");}
-  var SECTIONS=["empty","connect","setup","activate","processing","house","roomView","results"];
+  var SECTIONS=["landing","empty","connect","setup","activate","processing","house","roomView","results"];
   function only(id){ SECTIONS.forEach(function(s){ hide($(s)); }); hide($("searchBar")); hide($("countLine")); show($(id)); window.scrollTo(0,0); }
 
   function extOf(n){var m=/\.([a-z0-9]+)$/i.exec(n);return m?m[1].toLowerCase():"";}
@@ -553,23 +558,24 @@
   $("modal").onclick=function(e){ if(e.target===$("modal")) closeModal(); };
   $("dlBtn").onclick=download;
 
-  // ---- install prompt (PWA) ----
+  // ---- download / install routing (PWA) ----
   var deferredPrompt=null;
   function isStandalone(){ return (window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone===true; }
   function isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent); }
-  function showInstall(){
-    var card=$("installCard"), how=$("installHow"), btn=$("installBtn");
-    if(!card) return;
-    if(isStandalone()){ hide(card); return; }
-    if(deferredPrompt){ how.textContent="Install it like an app — one tap."; show(btn); }
-    else if(isIOS()){ how.textContent="Tap the Share button, then “Add to Home Screen.”"; hide(btn); }
-    else { how.textContent="In your browser menu, choose “Install” or “Add to Home Screen.”"; hide(btn); }
-    show(card);
+  function setDownloadHow(){
+    var how=$("downloadHow"); if(!how) return;
+    if(deferredPrompt){ how.textContent="One tap adds Edsel to your phone."; }
+    else if(isIOS()){ how.textContent="Tap the Share button, then “Add to Home Screen.”"; }
+    else { how.textContent="Open your browser menu, then “Install” or “Add to Home Screen.”"; }
   }
-  window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); deferredPrompt=e; showInstall(); });
-  window.addEventListener('appinstalled',function(){ deferredPrompt=null; hide($("installCard")); });
-  $("installBtn").onclick=function(){ if(deferredPrompt){ deferredPrompt.prompt(); deferredPrompt.userChoice.then(function(){ deferredPrompt=null; hide($("installCard")); }); } };
-  showInstall();
+  window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); deferredPrompt=e; setDownloadHow(); });
+  window.addEventListener('appinstalled',function(){ deferredPrompt=null; only("empty"); });
+  $("downloadBtn").onclick=function(){
+    if(deferredPrompt){ deferredPrompt.prompt(); deferredPrompt.userChoice.then(function(){ deferredPrompt=null; }); }
+    else { setDownloadHow(); }
+  };
+  $("continueBrowser").onclick=function(){ only("empty"); };
+  if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
 })();
 </script>
 </body>
