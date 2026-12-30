@@ -589,6 +589,7 @@
   }
   function _shortDate(d){ try{ var dt=new Date(d); if(isNaN(dt.getTime())) return String(d).slice(0,11); return MONTHS[dt.getMonth()+1]+' '+dt.getDate(); }catch(e){ return ''; } }
   function _yearsDesc(obj){ return Object.keys(obj||{}).map(Number).sort(function(a,b){ if(a===0)return 1; if(b===0)return -1; return b-a; }); }
+  function _stableId(s){ var h=5381,i=0; for(;i<s.length;i++){ h=(((h<<5)+h)+s.charCodeAt(i))>>>0; } return 'tk_'+h.toString(36)+'_'+(s.length>>>0).toString(36); }
   async function liveCloud(added){
     var r=await (await fetch('/api/houses')).json();
     var types=r.types||{};
@@ -728,13 +729,14 @@
         var dateISO='';
         if(e.date){ dateISO=(e.date instanceof Date)?e.date.toISOString():String(e.date); }
         else if(isImg){ try{ var meta=await exifr.parse(f,["DateTimeOriginal","CreateDate"]).catch(function(){return null;}); if(meta){ var d=meta.DateTimeOriginal||meta.CreateDate; if(d) dateISO=new Date(d).toISOString(); } }catch(_){} }
-        var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO);
+        var _sid=_stableId(e.name.split('/').pop()+'|'+(e.size||0)+'|'+dateISO);
+        var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO)+'&id='+encodeURIComponent(_sid);
         var r=await fetch('/api/upload'+qs,{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:f});
         var j=await r.json();
         if(r.ok && j.item){ batch.push(j.item); saved++; }
       }catch(err){}
-      // File into the rooms as we go (every 25), so an interrupted upload keeps everything already saved.
-      if(batch.length>=25){ $('procSub').textContent='Filing '+saved+' of '+n+' into your rooms\u2026'; await commit(); }
+      // File into the rooms in batches as we go, so an interrupted upload keeps everything already saved.
+      if(batch.length>=500){ $('procSub').textContent='Filing '+saved+' of '+n+' into your rooms\u2026'; await commit(); }
     }
     await commit();
     await liveCloud(saved);

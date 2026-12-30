@@ -456,7 +456,9 @@ app.post('/api/upload', express.raw({ type: '*/*', limit: '80mb' }), async (req,
     const ctype = req.headers['content-type'] || 'application/octet-stream';
     const buf = req.body;
     if (!buf || !buf.length) return res.status(400).json({ error: 'empty file' });
-    const id = 'up_' + crypto.randomBytes(8).toString('hex');
+    // A client-supplied stable id makes re-runs idempotent: the same file keeps
+    // the same id + key, so an interrupted upload resumes without duplicating.
+    const id = req.query.id ? String(req.query.id).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 60) : ('up_' + crypto.randomBytes(8).toString('hex'));
     const safe = name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
     const key = '_edsel/data/' + encodeURIComponent(email) + '/' + room + '/' + id + '_' + safe;
     await putBytes(key, buf, ctype);
