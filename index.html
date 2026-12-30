@@ -153,7 +153,7 @@
   <!-- CONNECT: pick a source -->
   <section id="connect" class="hidden">
     <div class="backbar"><button data-home>‹ Back</button></div>
-    <div class="pagehead"><h2>Connect an account</h2><div class="sub">Pick where your things live. You'll sign in with that service's own secure sign-in — Edsel Cloud never sees your password.</div></div>
+    <div class="pagehead"><h2>Where do you want to free up space?</h2><div class="sub">Choose the account Edsel Cloud should clear. You'll sign in with that service's own secure sign-in — Edsel Cloud never sees your password.</div></div>
     <div class="providers" id="provGrid"></div>
   </section>
 
@@ -290,8 +290,11 @@
     {id:"Google",name:"Google",desc:"Gmail · Drive · Photos",live:true},
     {id:"Microsoft 365",name:"Microsoft 365",desc:"Outlook · OneDrive · SharePoint",live:false},
     {id:"Salesforce",name:"Salesforce",desc:"Files, attachments & old records",live:false},
+    {id:"Slack",name:"Slack",desc:"Old files & messages",live:false},
     {id:"Dropbox",name:"Dropbox",desc:"Your Dropbox files",live:false},
-    {id:"Box",name:"Box",desc:"Your Box files",live:false}
+    {id:"Box",name:"Box",desc:"Your Box files",live:false},
+    {id:"WhatsApp",name:"WhatsApp",desc:"Chats & media",live:false,via:"Through your phone backup"},
+    {id:"iCloud Photos",name:"iCloud Photos",desc:"Your photo library",live:false,via:"Through your phone"}
   ];
 
   var $=function(id){return document.getElementById(id);};
@@ -310,7 +313,7 @@
       var c=document.createElement("div"); c.className="prov";
       var act = p.live
         ? '<div class="pa"><button class="btn" style="font-size:14px;padding:10px 18px">Connect</button></div>'
-        : '<div class="pa"><span class="soon">Coming soon</span></div>';
+        : '<div class="pa"><span class="soon">'+(p.via||"Coming soon")+'</span></div>';
       c.innerHTML='<div class="pn">'+p.name+'</div><div class="pd">'+p.desc+'</div>'+act;
       if(p.live){ c.querySelector("button").onclick=function(){ openSetup(p.id); }; }
       g.appendChild(c);
