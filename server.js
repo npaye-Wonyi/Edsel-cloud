@@ -242,6 +242,26 @@ app.all('/api/clear', (req, res) => {
   res.status(403).json({ error: 'Clearing is turned off. Edsel is read-only right now and cannot delete anything from your account.' });
 });
 
+// Real storage self-test: proves the Backblaze keyID, applicationKey, bucket,
+// endpoint and region are all correct by actually writing + reading + deleting
+// a tiny object. Never returns any secret value.
+const { DeleteObjectCommand } = require('@aws-sdk/client-s3');
+app.get('/api/storagecheck', async (req, res) => {
+  if (!storageReady()) {
+    const missing = ['B2_BUCKET','B2_ENDPOINT','B2_KEY_ID','B2_APP_KEY'].filter(k => !process.env[k]);
+    return res.json({ ok: false, reason: 'missing', missing });
+  }
+  const key = '_edsel/_healthcheck.txt';
+  try {
+    await putBytes(key, Buffer.from('ok ' + new Date().toISOString()), 'text/plain');
+    const back = (await getBytes(key)).toString('utf8');
+    try { await s3().send(new DeleteObjectCommand({ Bucket: B2_BUCKET, Key: key })); } catch (e) {}
+    res.json({ ok: back.startsWith('ok'), bucket: B2_BUCKET, endpoint: process.env.B2_ENDPOINT, region: process.env.B2_REGION });
+  } catch (e) {
+    res.json({ ok: false, reason: 'connect', detail: (e.name || '') + ': ' + (e.message || 'could not reach the bucket') });
+  }
+});
+
 /* ---------------- static front-end ---------------- */
 app.use(express.static(__dirname, { index: 'index.html', extensions: ['html'] }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
