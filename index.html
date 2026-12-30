@@ -318,6 +318,8 @@
 <script>
 (function(){
   "use strict";
+  // Defensive: clear any stale service worker from earlier builds so the newest app always loads.
+  try{ if('serviceWorker' in navigator){ navigator.serviceWorker.getRegistrations().then(function(rs){ rs.forEach(function(r){ try{ r.unregister(); }catch(e){} }); }).catch(function(){}); } }catch(e){}
   var items=[];
   var byYear={};
   var MONTHS=["","January","February","March","April","May","June","July","August","September","October","November","December"];
@@ -531,14 +533,14 @@
         var txt=await entries[i]._sidecar.async("string"); var j=JSON.parse(txt);
         var ts=j.photoTakenTime&&j.photoTakenTime.timestamp; if(ts) entries[i].date=new Date(parseInt(ts,10)*1000);
       }catch(e){} } }
-      await ingest(entries);
-    }catch(err){ alert("Couldn't read that .zip — try adding the photos or the unzipped folder instead."); only("empty"); }
+      await (window.LIVE&&window.LIVE.on?liveIngest:ingest)(entries);
+    }catch(err){ alert("Couldn't read that .zip — try adding the photos or the unzipped folder instead."); only(window.LIVE&&window.LIVE.on?"empty":"empty"); }
   }
   function onPick(fileList){
     if(!fileList||!fileList.length) return;
     var zips=[]; for(var i=0;i<fileList.length;i++){ if(fileList[i].name.toLowerCase().endsWith(".zip")) zips.push(fileList[i]); }
     var normal=filesToEntries(fileList);
-    if(zips.length){ handleZip(zips[0]); } else if(normal.length){ ingest(normal); }
+    if(zips.length){ handleZip(zips[0]); } else if(normal.length){ (window.LIVE&&window.LIVE.on?liveIngest:ingest)(normal); }
   }
 
   // ---------- wire up ----------
@@ -547,10 +549,9 @@
   // ---------- LIVE (real backend: Google + storage) ----------
   window.LIVE = { on:false, email:null };
   async function liveAfterConnect(){
-    try{
-      var s = await (await fetch('/api/status')).json();
-      if(s && s.connected){ LIVE.on = true; LIVE.email = s.email; renderProviders(); openSetup('Google'); }
-    }catch(e){}
+    LIVE.on = true;
+    try{ var s = await (await fetch('/api/status')).json(); if(s && s.email){ LIVE.email = s.email; } }catch(e){}
+    renderProviders(); openSetup('Google');
   }
   async function livePull(s){
     only('processing');
@@ -599,17 +600,62 @@
       });
     }catch(e){}
   }
+  // Upload dropped files (e.g. a Google Takeout export) into the signed-in
+  // user's real storage and rooms, then refresh the house.
+  async function liveIngest(entries){
+    only('processing');
+    var pt=$('procTxt'); if(pt) pt.textContent='Saving to your storage…';
+    var n=entries.length, saved=[];
+    for(var i=0;i<entries.length;i++){
+      var e=entries[i];
+      $('procSub').textContent=(i+1)+' of '+n+' \u00b7 '+e.name.split('/').pop();
+      try{
+        var f=await e.getFile();
+        var isImg=kindOf(e.name)==='image';
+        var room=isImg?'photos':'files';
+        var dateISO='';
+        if(e.date){ dateISO=(e.date instanceof Date)?e.date.toISOString():String(e.date); }
+        else if(isImg){ try{ var meta=await exifr.parse(f,["DateTimeOriginal","CreateDate"]).catch(function(){return null;}); if(meta){ var d=meta.DateTimeOriginal||meta.CreateDate; if(d) dateISO=new Date(d).toISOString(); } }catch(_){} }
+        var qs='?name='+encodeURIComponent(e.name.split('/').pop())+'&room='+room+'&date='+encodeURIComponent(dateISO);
+        var r=await fetch('/api/upload'+qs,{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream'},body:f});
+        var j=await r.json();
+        if(r.ok && j.item){ saved.push(j.item); }
+      }catch(err){}
+    }
+    $('procSub').textContent='Filing '+saved.length+' into your rooms…';
+    for(var k=0;k<saved.length;k+=400){
+      try{ await fetch('/api/index/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:saved.slice(k,k+400)})}); }catch(ee){}
+    }
+    await liveHouse(saved.length);
+  }
   async function liveRoom(t){
     var r=await (await fetch('/api/room?type='+encodeURIComponent(t))).json();
     var box=$('roomView');
     box.innerHTML='<div class="backbar"><button id="liveBack">\u2039 House</button></div>';
-    (r.items||[]).forEach(function(it){
-      var row=document.createElement('div');
-      row.style.cssText='border-bottom:1px solid #eee;padding:12px 2px;cursor:pointer';
-      row.innerHTML='<div style="font-weight:600">'+escapeHtml(it.title||'(untitled)')+'</div><div style="color:#8a8578;font-size:13px;margin-top:2px">'+escapeHtml(it.from||it.date||'')+'</div>';
-      row.onclick=function(){ liveOpen(it); };
-      box.appendChild(row);
-    });
+    var items=r.items||[];
+    if(t==='photos'){
+      var grid=document.createElement('div');
+      grid.style.cssText='display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:4px';
+      items.forEach(function(it){
+        var cell=document.createElement('div');
+        cell.style.cssText='aspect-ratio:1;border-radius:8px;overflow:hidden;background:#eef1f6;cursor:pointer';
+        var img=document.createElement('img'); img.loading='lazy'; img.alt=it.title||'photo';
+        img.style.cssText='width:100%;height:100%;object-fit:cover';
+        img.src='/api/item?id='+encodeURIComponent(it.id);
+        cell.appendChild(img);
+        cell.onclick=function(){ liveOpen(it); };
+        grid.appendChild(cell);
+      });
+      box.appendChild(grid);
+    } else {
+      items.forEach(function(it){
+        var row=document.createElement('div');
+        row.style.cssText='border-bottom:1px solid #eee;padding:12px 2px;cursor:pointer';
+        row.innerHTML='<div style="font-weight:600">'+escapeHtml(it.title||'(untitled)')+'</div><div style="color:#8a8578;font-size:13px;margin-top:2px">'+escapeHtml(it.from||it.date||'')+'</div>';
+        row.onclick=function(){ liveOpen(it); };
+        box.appendChild(row);
+      });
+    }
     only('roomView'); show($('searchBar')); show($('countLine')); show($('foot'));
     $('liveBack').onclick=function(){ liveHouse(); };
   }
@@ -660,6 +706,11 @@
   if(_qp.get("connected")==="1"){
     try{ history.replaceState({},"",location.pathname); }catch(e){}
     liveAfterConnect();
+  } else if(_qp.get("error")){
+    var _em=_qp.get("error");
+    try{ history.replaceState({},"",location.pathname); }catch(e){}
+    if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
+    setTimeout(function(){ alert("Google sign-in didn't finish: "+_em+"\n\nTap Connect and try again."); }, 300);
   } else if(isStandalone()){ only("empty"); } else { only("landing"); setDownloadHow(); }
 })();
 </script>
